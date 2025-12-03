@@ -1,0 +1,1027 @@
+===========================================
+LOGISTICS MANAGEMENT SYSTEM - DOCUMENTATION
+===========================================
+
+===========================================
+1. SOLUTION OVERVIEW
+===========================================
+
+This is a Logistics Management System built with ASP.NET Core MVC (.NET 8) that helps manage:
+- Loads (shipments/cargo)
+- Trucks (delivery vehicles)
+- Routes (delivery schedules with assigned trucks and loads)
+
+The application uses an in-memory database for development and follows a clean architecture pattern
+with Controllers, Services, and Data layers.
+
+===========================================
+2. ARCHITECTURE PATTERN
+===========================================
+
+The application follows the MVC (Model-View-Controller) pattern with an additional Service Layer:
+
+User Request ? Controller ? Service ? Database (DbContext) ? Service ? Controller ? View ? User Response
+
+LAYERS:
+-------
+1. Presentation Layer: Views (Razor Views - .cshtml files)
+2. Controller Layer: Controllers (Handle HTTP requests)
+3. Business Logic Layer: Services (Business rules and logic)
+4. Data Access Layer: DbContext (Entity Framework Core)
+5. Data Layer: Models (Entities/Database tables)
+
+===========================================
+3. MODELS (Data Layer)
+===========================================
+
+Location: LogisticsPOC\Models\
+
+PURPOSE: Define the structure of data stored in the database. Each model represents a table.
+
+-------------------------------------------
+3.1 Load.cs
+-------------------------------------------
+WHAT IT IS: Represents a shipment/cargo that needs to be delivered
+
+PROPERTIES:
+- Id: Unique identifier for the load
+- PickupLocation: Where to pick up the load (e.g., "Warehouse A")
+- Destination: Where to deliver the load (e.g., "Store B")
+- Weight: Weight of the load in kg
+- LoadStatus: Current status (Pending, Assigned, In Transit, Delivered)
+- CreatedDate: When the load was created
+- RouteLoads: Navigation property - connects to routes this load is assigned to
+
+BUSINESS RULES:
+- A load can only be assigned to ONE route at a time
+- When assigned to a route, status changes to "Assigned"
+- When removed from route, status changes back to "Pending"
+
+-------------------------------------------
+3.2 Truck.cs
+-------------------------------------------
+WHAT IT IS: Represents a delivery vehicle with driver information
+
+PROPERTIES:
+- Id: Unique identifier for the truck
+- TruckNumber: Truck registration number (e.g., "TRK-001")
+- TruckStatus: Current status (Available, Occupied, Maintenance)
+- DriverName: Name of the truck driver (e.g., "Surya", "Teja")
+- Capacity: Maximum weight the truck can carry in kg
+- CreatedDate: When the truck was registered
+- Routes: Navigation property - all routes this truck has been assigned to
+
+BUSINESS RULES:
+- When assigned to a route, status changes to "Occupied"
+- When removed from route, status changes to "Available"
+- Only trucks with "Available" status can be assigned to new routes
+
+-------------------------------------------
+3.3 Route.cs
+-------------------------------------------
+WHAT IT IS: Represents a delivery route/schedule
+
+PROPERTIES:
+- Id: Unique identifier for the route
+- RouteName: Name of the route (e.g., "Route 1")
+- RouteStatus: Status (Planned, In Progress, Completed)
+- DepartureDateTime: When the truck should depart
+- EstimatedArrivalDateTime: When the truck should arrive (optional)
+- CreatedDate: When the route was created
+- TruckId: ID of assigned truck (optional - can be null)
+- Truck: Navigation property - the assigned truck object
+- RouteLoads: Navigation property - all loads assigned to this route
+
+BUSINESS RULES:
+- A route can have ZERO or ONE truck assigned
+- A route can have MULTIPLE loads assigned
+- When deleted, the truck becomes available and loads return to "Pending"
+
+-------------------------------------------
+3.4 RouteLoad.cs
+-------------------------------------------
+WHAT IT IS: Junction table for many-to-many relationship between Routes and Loads
+
+PROPERTIES:
+- RouteId: Foreign key to Route
+- LoadId: Foreign key to Load
+- Route: Navigation property to Route
+- Load: Navigation property to Load
+- AssignedDate: When the load was assigned to the route
+
+PURPOSE:
+- Allows tracking which loads are on which routes
+- Stores when each load was assigned
+- Enables one route to have many loads
+
+-------------------------------------------
+3.5 ErrorViewModel.cs
+-------------------------------------------
+WHAT IT IS: Model for displaying error pages
+
+PROPERTIES:
+- RequestId: Unique identifier for the failed request
+- ShowRequestId: Boolean indicating if RequestId should be displayed
+
+PURPOSE: Used by error handling pages to show error information
+
+===========================================
+4. DATA LAYER (Database Context)
+===========================================
+
+Location: LogisticsPOC\Data\
+
+-------------------------------------------
+4.1 LogisticsDbContext.cs
+-------------------------------------------
+WHAT IT IS: Entity Framework Core database context - the bridge between your code and database
+
+RESPONSIBILITIES:
+1. Define database tables (DbSets)
+2. Configure relationships between tables
+3. Seed initial data
+4. Manage database connections and transactions
+
+DATABASE TABLES (DbSets):
+- Loads: Table for storing all loads
+- Trucks: Table for storing all trucks
+- Routes: Table for storing all routes
+- RouteLoads: Junction table for route-load relationships
+
+RELATIONSHIPS CONFIGURED:
+1. Route ? Truck: Many-to-One (Many routes can use one truck over time)
+2. Route ? Load: Many-to-Many (through RouteLoad table)
+3. RouteLoad: Composite key (RouteId + LoadId)
+
+SEED DATA:
+- Creates 2 sample trucks on startup:
+  * TRK-001 with driver "Surya" (5000 kg capacity)
+  * TRK-002 with driver "Teja" (7500 kg capacity)
+
+===========================================
+5. SERVICE LAYER (Business Logic)
+===========================================
+
+Location: LogisticsPOC\Services\
+
+PURPOSE: Contains all business logic and rules. Controllers call services, not database directly.
+
+WHY USE SERVICES?
+- Separation of concerns (business logic separate from HTTP handling)
+- Reusability (same logic can be used by multiple controllers)
+- Testability (easy to unit test business logic)
+- Maintainability (changes to business rules in one place)
+
+-------------------------------------------
+5.1 ILoadService.cs & LoadService.cs
+-------------------------------------------
+WHAT IT DOES: Manages all business logic related to Loads
+
+METHODS:
+
+GetAllLoadsAsync()
+- Returns: List of all loads in the system
+- Use Case: Display loads on index page
+
+GetLoadByIdAsync(int id)
+- Returns: Single load by ID or null if not found
+- Use Case: Edit/Delete operations need to fetch the load first
+
+CreateLoadAsync(Load load)
+- Input: Load object with pickup, destination, weight, status
+- Returns: Created load with generated ID
+- Business Logic: Sets CreatedDate to current date/time automatically
+- Use Case: Creating a new shipment
+
+UpdateLoadAsync(Load load)
+- Input: Modified load object
+- Returns: Updated load
+- Business Logic: Updates all load properties
+- Use Case: Editing load information
+
+DeleteLoadAsync(int id)
+- Input: Load ID to delete
+- Returns: True if deleted, False if load doesn't exist
+- Use Case: Removing a load from the system
+
+LoadExistsAsync(int id)
+- Input: Load ID
+- Returns: True if exists, False otherwise
+- Use Case: Validation before operations
+
+-------------------------------------------
+5.2 ITruckService.cs & TruckService.cs
+-------------------------------------------
+WHAT IT DOES: Manages all business logic related to Trucks
+
+METHODS:
+
+GetAllTrucksAsync()
+- Returns: List of all trucks in the system
+- Use Case: Display trucks on index page
+
+GetTruckByIdAsync(int id)
+- Returns: Single truck by ID or null if not found
+- Use Case: Edit/Delete operations
+
+GetAvailableTrucksAsync()
+- Returns: List of trucks with status "Available"
+- Business Logic: Filters trucks that can be assigned to routes
+- Use Case: Dropdown list when creating/editing routes
+
+CreateTruckAsync(Truck truck)
+- Input: Truck object with truck number, driver, capacity, status
+- Returns: Created truck with generated ID
+- Business Logic: Sets CreatedDate automatically
+- Use Case: Registering a new truck
+
+UpdateTruckAsync(Truck truck)
+- Input: Modified truck object
+- Returns: Updated truck
+- Use Case: Editing truck information
+
+DeleteTruckAsync(int id)
+- Input: Truck ID to delete
+- Returns: True if deleted, False if truck doesn't exist
+- Use Case: Removing a truck from fleet
+
+TruckExistsAsync(int id)
+- Input: Truck ID
+- Returns: True if exists, False otherwise
+- Use Case: Validation
+
+-------------------------------------------
+5.3 IRouteService.cs & RouteService.cs
+-------------------------------------------
+WHAT IT DOES: Manages all business logic related to Routes (most complex service)
+
+ROUTE METHODS:
+
+GetAllRoutesAsync()
+- Returns: All routes with truck and load count information
+- Business Logic: Includes related truck data and route loads
+- Use Case: Route index page with summary information
+
+GetRouteByIdAsync(int id)
+- Returns: Single route with truck information
+- Use Case: Basic route operations
+
+GetRouteWithDetailsAsync(int id)
+- Returns: Route with full details (truck and all loads)
+- Business Logic: Includes all related data for complete view
+- Use Case: Route details page, API endpoint
+
+CreateRouteAsync(Route route)
+- Input: Route object with name, status, times, optional truck ID
+- Returns: Created route
+- BUSINESS LOGIC:
+  * Sets CreatedDate automatically
+  * If truck is assigned, changes truck status to "Occupied"
+- Use Case: Creating a new delivery route
+
+UpdateRouteAsync(Route route)
+- Input: Modified route object
+- Returns: Updated route
+- Use Case: Editing route information
+
+DeleteRouteAsync(int id)
+- Input: Route ID to delete
+- Returns: True if deleted, False if not found
+- BUSINESS LOGIC:
+  * Frees up the assigned truck (status ? "Available")
+  * Changes all load statuses back to "Pending"
+  * Removes all route-load associations
+  * Then deletes the route
+- Use Case: Canceling a route
+
+RouteExistsAsync(int id)
+- Input: Route ID
+- Returns: True if exists, False otherwise
+
+LOAD MANAGEMENT METHODS:
+
+GetAvailableLoadsForRouteAsync(int routeId)
+- Input: Route ID
+- Returns: Loads that are not assigned to any route (or only to this route)
+- Business Logic: Filters out loads already on other routes
+- Use Case: Showing available loads to add to a route
+
+GetLoadsInRouteAsync(int routeId)
+- Input: Route ID
+- Returns: All loads currently assigned to this route
+- Use Case: Displaying current loads on a route
+
+AssignLoadToRouteAsync(int routeId, int loadId)
+- Input: Route ID and Load ID
+- Returns: Nothing (void)
+- BUSINESS LOGIC:
+  * Creates RouteLoad association
+  * Changes load status to "Assigned"
+  * Records assignment date
+- Use Case: Adding a load to a route
+
+RemoveLoadFromRouteAsync(int routeId, int loadId)
+- Input: Route ID and Load ID
+- Returns: Nothing (void)
+- BUSINESS LOGIC:
+  * Removes RouteLoad association
+  * Changes load status back to "Pending"
+- Use Case: Removing a load from a route
+
+TRUCK MANAGEMENT METHOD:
+
+ChangeTruckAsync(int routeId, int? newTruckId)
+- Input: Route ID and new Truck ID (can be null to unassign)
+- Returns: Nothing (void)
+- BUSINESS LOGIC:
+  * Marks old truck as "Available"
+  * Updates route with new truck ID
+  * Marks new truck as "Occupied"
+  * If newTruckId is null, just removes truck from route
+- Use Case: Changing truck assignment (e.g., truck breakdown scenario)
+
+===========================================
+6. CONTROLLERS (HTTP Request Handlers)
+===========================================
+
+Location: LogisticsPOC\Controllers\
+
+PURPOSE: Handle HTTP requests, call services, return views/responses
+
+GENERAL FLOW:
+1. Receive HTTP request (GET/POST)
+2. Validate input
+3. Call appropriate service method
+4. Process result
+5. Return view or redirect
+
+-------------------------------------------
+6.1 HomeController.cs
+-------------------------------------------
+WHAT IT DOES: Handles home page and general pages
+
+ACTIONS:
+
+Index() - GET
+- Returns: Home page view
+- Shows: Dashboard with links to Loads, Trucks, Routes
+
+Privacy() - GET
+- Returns: Privacy policy page
+
+Error() - GET
+- Returns: Error page with error details
+- Used when: Application encounters an error
+
+-------------------------------------------
+6.2 LoadsController.cs
+-------------------------------------------
+WHAT IT DOES: Handles all load-related operations
+
+DEPENDENCIES: ILoadService
+
+ACTIONS:
+
+Index() - GET [/Loads]
+- Calls: _loadService.GetAllLoadsAsync()
+- Returns: View with list of all loads
+- Shows: Table with load details and action buttons
+
+Create() - GET [/Loads/Create]
+- Returns: Empty create form view
+- Shows: Form to enter new load details
+
+Create(Load) - POST [/Loads/Create]
+- Input: Load form data
+- Validates: Model state
+- Calls: _loadService.CreateLoadAsync()
+- Returns: Redirect to Index on success, view with errors on failure
+- Action: Creates new load in system
+
+Edit(int id) - GET [/Loads/Edit/5]
+- Input: Load ID
+- Calls: _loadService.GetLoadByIdAsync()
+- Returns: Edit form with existing load data
+- Shows: Form pre-filled with load information
+
+Edit(int, Load) - POST [/Loads/Edit/5]
+- Input: Load ID and modified load data
+- Validates: ID match and model state
+- Calls: _loadService.UpdateLoadAsync()
+- Handles: Concurrency exceptions
+- Returns: Redirect to Index on success
+
+Delete(int id) - GET [/Loads/Delete/5]
+- Input: Load ID
+- Calls: _loadService.GetLoadByIdAsync()
+- Returns: Delete confirmation view
+- Shows: Load details and confirmation button
+
+DeleteConfirmed(int id) - POST [/Loads/Delete]
+- Input: Load ID
+- Calls: _loadService.DeleteLoadAsync()
+- Returns: Redirect to Index
+- Action: Permanently deletes the load
+
+-------------------------------------------
+6.3 TrucksController.cs
+-------------------------------------------
+WHAT IT DOES: Handles all truck-related operations
+
+DEPENDENCIES: ITruckService
+
+ACTIONS:
+
+Index() - GET [/Trucks]
+- Calls: _truckService.GetAllTrucksAsync()
+- Returns: View with list of all trucks
+- Shows: Table with truck details, status, driver names
+
+Create() - GET [/Trucks/Create]
+- Returns: Empty create form view
+- Shows: Form to register new truck
+
+Create(Truck) - POST [/Trucks/Create]
+- Input: Truck form data
+- Validates: Model state
+- Calls: _truckService.CreateTruckAsync()
+- Returns: Redirect to Index on success
+- Action: Registers new truck in fleet
+
+Edit(int id) - GET [/Trucks/Edit/5]
+- Input: Truck ID
+- Calls: _truckService.GetTruckByIdAsync()
+- Returns: Edit form with existing truck data
+- Shows: Form pre-filled with truck information
+
+Edit(int, Truck) - POST [/Trucks/Edit/5]
+- Input: Truck ID and modified truck data
+- Validates: ID match and model state
+- Calls: _truckService.UpdateTruckAsync()
+- Handles: Concurrency exceptions
+- Returns: Redirect to Index on success
+
+Delete(int id) - GET [/Trucks/Delete/5]
+- Input: Truck ID
+- Calls: _truckService.GetTruckByIdAsync()
+- Returns: Delete confirmation view
+- Shows: Truck details with warning if occupied
+
+DeleteConfirmed(int id) - POST [/Trucks/Delete]
+- Input: Truck ID
+- Calls: _truckService.DeleteTruckAsync()
+- Returns: Redirect to Index
+- Action: Removes truck from fleet
+- Warning: Should check if truck is assigned to active routes
+
+-------------------------------------------
+6.4 RouteMgmtController.cs
+-------------------------------------------
+WHAT IT DOES: Handles all route-related operations (most complex controller)
+
+DEPENDENCIES: IRouteService, ITruckService
+
+ACTIONS:
+
+Index() - GET [/RouteMgmt]
+- Calls: _routeService.GetAllRoutesAsync()
+- Returns: View with list of all routes
+- Shows: Table with route details, truck assignment, load count
+
+Details(int id) - GET [/RouteMgmt/Details/5]
+- Input: Route ID
+- Calls: _routeService.GetRouteWithDetailsAsync()
+- Returns: Detailed route view
+- Shows: Complete route information with truck and all loads
+
+Create() - GET [/RouteMgmt/Create]
+- Calls: _truckService.GetAvailableTrucksAsync()
+- Prepares: Dropdown list of available trucks
+- Returns: Empty create form
+- Shows: Form to create new route with truck selection
+
+Create(Route) - POST [/RouteMgmt/Create]
+- Input: Route form data
+- Validates: Model state
+- Calls: _routeService.CreateRouteAsync()
+- Business Logic: Automatically updates truck status if assigned
+- Returns: Redirect to Index on success
+
+AssignLoads(int id) - GET [/RouteMgmt/AssignLoads/5]
+- Input: Route ID
+- Calls: 
+  * _routeService.GetRouteWithDetailsAsync()
+  * _routeService.GetAvailableLoadsForRouteAsync()
+  * _routeService.GetLoadsInRouteAsync()
+- Returns: Load management view
+- Shows: Two lists - available loads to add, current loads with remove option
+
+AssignLoad(int routeId, int loadId) - POST [/RouteMgmt/AssignLoad]
+- Input: Route ID and Load ID
+- Calls: _routeService.AssignLoadToRouteAsync()
+- Business Logic: Updates load status to "Assigned"
+- Returns: Redirect to AssignLoads page
+- Action: Adds a load to the route
+
+RemoveLoad(int routeId, int loadId) - POST [/RouteMgmt/RemoveLoad]
+- Input: Route ID and Load ID
+- Calls: _routeService.RemoveLoadFromRouteAsync()
+- Business Logic: Updates load status back to "Pending"
+- Returns: Redirect to AssignLoads page
+- Action: Removes a load from the route
+
+ChangeTruck(int id) - GET [/RouteMgmt/ChangeTruck/5]
+- Input: Route ID
+- Calls:
+  * _routeService.GetRouteByIdAsync()
+  * _truckService.GetAvailableTrucksAsync()
+- Prepares: Dropdown with available trucks plus current truck
+- Returns: Truck change form
+- Shows: Current truck and dropdown to select new truck
+
+ChangeTruck(int, int?) - POST [/RouteMgmt/ChangeTruck]
+- Input: Route ID and new Truck ID (can be null)
+- Calls: _routeService.ChangeTruckAsync()
+- Business Logic:
+  * Frees up old truck
+  * Assigns new truck
+  * Updates both truck statuses
+- Returns: Redirect to Details page
+- Use Case: Truck breakdown - need to assign different truck
+
+Delete(int id) - GET [/RouteMgmt/Delete/5]
+- Input: Route ID
+- Calls: _routeService.GetRouteByIdAsync()
+- Returns: Delete confirmation view
+- Shows: Route details with warning about consequences
+
+DeleteConfirmed(int id) - POST [/RouteMgmt/Delete]
+- Input: Route ID
+- Calls: _routeService.DeleteRouteAsync()
+- Business Logic:
+  * Frees truck
+  * Returns loads to pending status
+  * Deletes route
+- Returns: Redirect to Index
+- Action: Cancels the route completely
+
+-------------------------------------------
+6.5 Api\RoutesController.cs
+-------------------------------------------
+WHAT IT DOES: RESTful API endpoint for route information
+
+DEPENDENCIES: IRouteService
+
+TYPE: ApiController (returns JSON, not views)
+
+ACTIONS:
+
+GetRouteDetails(int id) - GET [/api/Routes/5]
+- Input: Route ID
+- Calls: _routeService.GetRouteWithDetailsAsync()
+- Returns: JSON with complete route data
+- Response Format: RouteDetailsDto
+- Use Case: External systems or mobile apps can get route information
+
+RESPONSE STRUCTURE (RouteDetailsDto):
+{
+"routeId": 1,
+  "routeName": "Route 1",
+  "routeStatus": "Planned",
+  "departureDateTime": "2024-01-15T08:00:00",
+  "estimatedArrivalDateTime": "2024-01-15T18:00:00",
+  "createdDate": "2024-01-10T10:00:00",
+  "truck": {
+    "truckId": 1,
+    "truckNumber": "TRK-001",
+    "truckStatus": "Occupied",
+    "driverName": "Surya",
+    "capacity": 5000
+  },
+  "loads": [
+    {
+      "loadId": 1,
+      "pickupLocation": "Warehouse A",
+"destination": "Store B",
+      "weight": 1500,
+      "loadStatus": "Assigned",
+      "assignedDate": "2024-01-10T11:00:00"
+    }
+  ]
+}
+
+===========================================
+7. VIEWS (Presentation Layer)
+===========================================
+
+Location: LogisticsPOC\Views\
+
+PURPOSE: Display data to users and collect input
+
+TECHNOLOGY: Razor Views (.cshtml) - Mix of HTML and C#
+
+-------------------------------------------
+7.1 Views\Home\
+-------------------------------------------
+
+Index.cshtml
+- WHAT IT SHOWS: Dashboard/landing page
+- CONTENT:
+  * Welcome message
+  * Three cards with icons (Loads, Trucks, Routes)
+  * Links to manage each entity
+- PURPOSE: Main navigation hub
+
+Privacy.cshtml
+- WHAT IT SHOWS: Privacy policy page
+- CONTENT: Privacy policy text
+
+-------------------------------------------
+7.2 Views\Loads\
+-------------------------------------------
+
+Index.cshtml
+- WHAT IT SHOWS: List of all loads
+- CONTENT:
+  * Table with columns: ID, Pickup, Destination, Weight, Status, Created Date
+  * Color-coded status badges (Pending=yellow, Assigned=blue, etc.)
+  * Edit and Delete buttons for each load
+  * "Create New Load" button at top
+- MODEL: IEnumerable<Load>
+
+Create.cshtml
+- WHAT IT SHOWS: Form to create new load
+- CONTENT:
+  * Input fields: Pickup Location, Destination, Weight, Status
+  * Dropdown for status selection
+  * Save and Cancel buttons
+  * Validation messages
+- MODEL: Load
+
+Edit.cshtml
+- WHAT IT SHOWS: Form to edit existing load
+- CONTENT: Same as Create but pre-filled with existing data
+- MODEL: Load
+
+Delete.cshtml
+- WHAT IT SHOWS: Confirmation page before deleting
+- CONTENT:
+  * Load details (read-only)
+  * Warning message
+  * Confirm Delete and Cancel buttons
+- MODEL: Load
+
+-------------------------------------------
+7.3 Views\Trucks\
+-------------------------------------------
+
+Index.cshtml
+- WHAT IT SHOWS: List of all trucks
+- CONTENT:
+  * Table with: ID, Truck Number, Status, Driver, Capacity, Created Date
+  * Color-coded status badges (Available=green, Occupied=yellow, Maintenance=red)
+  * Edit and Delete buttons
+* "Register New Truck" button
+- MODEL: IEnumerable<Truck>
+
+Create.cshtml
+- WHAT IT SHOWS: Form to register new truck
+- CONTENT:
+  * Input fields: Truck Number, Driver Name, Capacity
+  * Status dropdown
+  * Save and Cancel buttons
+- MODEL: Truck
+
+Edit.cshtml
+- WHAT IT SHOWS: Form to edit truck details
+- CONTENT: Same as Create but pre-filled
+- MODEL: Truck
+
+Delete.cshtml
+- WHAT IT SHOWS: Confirmation page
+- CONTENT:
+  * Truck details
+  * Warning if truck is occupied
+  * Confirm and Cancel buttons
+- MODEL: Truck
+
+-------------------------------------------
+7.4 Views\RouteMgmt\
+-------------------------------------------
+
+Index.cshtml
+- WHAT IT SHOWS: List of all routes
+- CONTENT:
+  * Table with: ID, Name, Status, Truck, Load Count, Departure Date
+  * Color-coded status badges
+  * Action buttons: Details, Manage Loads, Change Truck, Delete
+  * "Create New Route" button
+- MODEL: IEnumerable<Route>
+
+Create.cshtml
+- WHAT IT SHOWS: Form to create new route
+- CONTENT:
+  * Input fields: Route Name, Status, Departure Date/Time, Arrival Date/Time
+  * Dropdown to select truck (optional)
+  * Save and Cancel buttons
+- MODEL: Route
+
+Details.cshtml
+- WHAT IT SHOWS: Complete route information
+- CONTENT:
+  * Route details card (name, status, dates)
+  * Assigned truck card (truck details, Change Truck button)
+  * Loads in route card (list of loads, total weight, Manage Loads button)
+  * Back and Delete buttons
+- MODEL: Route (with included Truck and RouteLoads)
+
+AssignLoads.cshtml
+- WHAT IT SHOWS: Load management interface
+- CONTENT:
+  * Two-column layout:
+    LEFT: Available loads (table with Add buttons)
+    RIGHT: Current loads (table with Remove buttons)
+  * Total weight display
+  * Back button
+- MODEL: Route
+- ViewBag: AvailableLoads, CurrentLoads
+
+ChangeTruck.cshtml
+- WHAT IT SHOWS: Form to change truck assignment
+- CONTENT:
+  * Current truck display (if any)
+  * Dropdown with available trucks
+  * Option to unassign truck ("-- No Truck --")
+  * Change Truck and Cancel buttons
+- MODEL: Route
+
+Delete.cshtml
+- WHAT IT SHOWS: Confirmation page
+- CONTENT:
+  * Route details
+  * Warning about consequences (truck freed, loads returned to pending)
+  * Confirm Delete and Cancel buttons
+- MODEL: Route
+
+-------------------------------------------
+7.5 Views\Shared\
+-------------------------------------------
+
+_Layout.cshtml
+- WHAT IT IS: Master page layout
+- CONTENT:
+  * Header with navigation menu (Home, Loads, Trucks, Routes)
+  * Main content area (where page content renders)
+  * Footer
+- PURPOSE: Consistent look across all pages
+
+_ValidationScriptsPartial.cshtml
+- WHAT IT IS: Client-side validation scripts
+- CONTENT: jQuery validation library references
+- PURPOSE: Form validation without page refresh
+
+Error.cshtml
+- WHAT IT SHOWS: Error page
+- CONTENT:
+  * Error message
+  * Request ID (for troubleshooting)
+  * Development mode information
+- MODEL: ErrorViewModel
+
+_ViewImports.cshtml
+- WHAT IT IS: Global using statements for all views
+- CONTENT: Common namespaces (Models, tag helpers)
+- PURPOSE: Avoid repeating @using in every view
+
+_ViewStart.cshtml
+- WHAT IT IS: Configuration that runs before each view
+- CONTENT: Sets default layout to _Layout.cshtml
+- PURPOSE: All views automatically use the master layout
+
+===========================================
+8. CONFIGURATION FILES
+===========================================
+
+-------------------------------------------
+8.1 Program.cs
+-------------------------------------------
+WHAT IT IS: Application entry point and configuration
+
+CONFIGURATION:
+1. Service Registration:
+   - AddControllersWithViews() - MVC support
+   - AddDbContext<LogisticsDbContext>() - Database
+   - AddScoped<Services>() - Service layer DI
+
+2. Database Setup:
+   - UseInMemoryDatabase("LogisticsDb") - In-memory DB for testing
+   - EnsureCreated() - Create database and seed data
+
+3. Middleware Pipeline:
+   - UseDeveloperExceptionPage() - Error details in dev
+   - UseStaticFiles() - Serve CSS, JS, images
+   - UseRouting() - URL routing
+   - UseAuthorization() - Security
+   - MapControllerRoute() - Default route pattern
+
+DEFAULT ROUTE: {controller=Home}/{action=Index}/{id?}
+- Home page: /
+- Loads list: /Loads
+- Create load: /Loads/Create
+- Edit load: /Loads/Edit/5
+
+-------------------------------------------
+8.2 appsettings.json & appsettings.Development.json
+-------------------------------------------
+WHAT IT IS: Application configuration
+
+CONTENT:
+- Logging levels
+- Database connection strings (when using SQL Server)
+- Application settings
+
+-------------------------------------------
+8.3 LogisticsPOC.csproj
+-------------------------------------------
+WHAT IT IS: Project file
+
+CONTENT:
+- Target framework (.NET 8)
+- NuGet package references
+- Build configurations
+
+===========================================
+9. APPLICATION WORKFLOW
+===========================================
+
+-------------------------------------------
+9.1 CREATING A NEW LOAD
+-------------------------------------------
+1. User navigates to /Loads
+2. LoadsController.Index() calls LoadService.GetAllLoadsAsync()
+3. Index view displays all loads
+4. User clicks "Create New Load"
+5. LoadsController.Create() GET returns empty form
+6. User fills form and clicks Save
+7. LoadsController.Create() POST receives form data
+8. Validates ModelState
+9. Calls LoadService.CreateLoadAsync()
+10. LoadService sets CreatedDate and saves to database
+11. User redirected to Index page
+12. New load appears in the list
+
+-------------------------------------------
+9.2 CREATING A ROUTE WITH TRUCK
+-------------------------------------------
+1. User navigates to /RouteMgmt
+2. User clicks "Create New Route"
+3. RouteMgmtController.Create() GET:
+   - Calls TruckService.GetAvailableTrucksAsync()
+   - Returns form with truck dropdown
+4. User fills route details and selects truck
+5. RouteMgmtController.Create() POST receives data
+6. Calls RouteService.CreateRouteAsync()
+7. RouteService:
+   - Sets CreatedDate
+   - Saves route
+   - Finds the truck and sets status to "Occupied"
+   - Saves changes
+8. User redirected to route list
+9. Route appears with assigned truck
+
+-------------------------------------------
+9.3 ASSIGNING LOADS TO ROUTE
+-------------------------------------------
+1. User clicks "Manage Loads" on a route
+2. RouteMgmtController.AssignLoads() GET:
+   - Gets route details
+   - Gets available loads (not on other routes)
+ - Gets current loads in this route
+3. View shows two lists
+4. User clicks "Add" on an available load
+5. RouteMgmtController.AssignLoad() POST
+6. RouteService.AssignLoadToRouteAsync():
+   - Creates RouteLoad record
+   - Changes load status to "Assigned"
+   - Saves changes
+7. Page refreshes, load moves to "Current Loads" list
+
+-------------------------------------------
+9.4 CHANGING TRUCK (BREAKDOWN SCENARIO)
+-------------------------------------------
+1. User clicks "Change Truck" on a route
+2. RouteMgmtController.ChangeTruck() GET:
+   - Gets route and current truck
+   - Gets available trucks
+   - Shows both lists in dropdown
+3. User selects new truck and clicks "Change Truck"
+4. RouteMgmtController.ChangeTruck() POST
+5. RouteService.ChangeTruckAsync():
+   - Finds old truck, sets to "Available"
+ - Updates route with new truck ID
+   - Finds new truck, sets to "Occupied"
+   - Saves all changes
+6. User redirected to route details
+7. New truck is shown
+
+-------------------------------------------
+9.5 DELETING A ROUTE
+-------------------------------------------
+1. User clicks "Delete" on a route
+2. RouteMgmtController.Delete() GET shows confirmation
+3. User clicks "Confirm Delete"
+4. RouteMgmtController.DeleteConfirmed() POST
+5. RouteService.DeleteRouteAsync():
+   - Finds assigned truck, sets to "Available"
+   - Finds all loads in route, sets to "Pending"
+   - Removes all RouteLoad associations
+   - Deletes the route
+   - Saves all changes
+6. User redirected to route list
+7. Route is gone, truck is available, loads are pending
+
+-------------------------------------------
+9.6 API USAGE
+-------------------------------------------
+1. External system sends GET request to /api/Routes/5
+2. Api.RoutesController.GetRouteDetails()
+3. Calls RouteService.GetRouteWithDetailsAsync()
+4. Service retrieves route with all related data
+5. Controller creates RouteDetailsDto
+6. Returns JSON response
+7. External system receives complete route data
+
+===========================================
+10. BUSINESS RULES SUMMARY
+===========================================
+
+LOAD RULES:
+- Can only be on ONE route at a time
+- Status changes: Pending ? Assigned ? In Transit ? Delivered
+- When assigned to route: status = "Assigned"
+- When removed from route: status = "Pending"
+
+TRUCK RULES:
+- Can have multiple routes over time
+- Status changes: Available ? Occupied ? Available
+- When assigned to route: status = "Occupied"
+- When removed from route: status = "Available"
+- Only "Available" trucks can be assigned to new routes
+
+ROUTE RULES:
+- Can have ZERO or ONE truck
+- Can have MULTIPLE loads
+- When created with truck: truck becomes "Occupied"
+- When deleted: truck becomes "Available", loads become "Pending"
+- Total weight = sum of all assigned load weights
+
+===========================================
+11. TECHNOLOGY STACK
+===========================================
+
+BACKEND:
+- ASP.NET Core 8.0 MVC
+- C# 12.0
+- Entity Framework Core 8.0
+- In-Memory Database (development)
+
+FRONTEND:
+- Razor Views (.cshtml)
+- HTML5
+- Bootstrap 5 (CSS framework)
+- jQuery (JavaScript library)
+
+ARCHITECTURE:
+- MVC Pattern
+- Service Layer Pattern
+- Repository Pattern (through EF Core)
+- Dependency Injection
+
+===========================================
+12. KEY FEATURES
+===========================================
+
+1. CRUD Operations for all entities (Load, Truck, Route)
+2. Many-to-Many relationship management (Routes ? Loads)
+3. One-to-Many relationship management (Route ? Truck)
+4. Automatic status management (trucks and loads)
+5. Business logic encapsulation in services
+6. RESTful API for external integration
+7. Responsive UI with Bootstrap
+8. Form validation (client and server side)
+9. Error handling and user-friendly messages
+10. Seed data for quick testing
+
+===========================================
+13. DEVELOPMENT FEATURES
+===========================================
+
+- In-Memory Database (no SQL Server required for testing)
+- Developer exception page (detailed errors)
+- Hot reload enabled (code changes without restart)
+- Separation of concerns (easy to modify and test)
+- Clean architecture (maintainable and scalable)
+
+===========================================
+END OF DOCUMENTATION
+===========================================
